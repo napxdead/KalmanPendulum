@@ -3,5 +3,5 @@
     <Platform Name="x64" />
     <Platform Name="x86" />
   </Configurations>
-  <Project Path="KalmanPendulum.vcxproj" />
+  <Project Path="KalmanPendulum.vcxproj" Id="59afbcbb-6977-4c83-8615-b731f641892b" />
 </Solution>
