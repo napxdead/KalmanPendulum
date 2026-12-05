@@ -78,7 +78,7 @@ namespace kalman_project
                 return (*this)(0, 0) * (*this)(1, 1) - (*this)(0, 1) * (*this)(1, 0);
             }
             else {
-                throw std::logic_error("Determinant not implemented for this size");
+                throw std::logic_error("Determinant not implemented");
             }
         }
 
