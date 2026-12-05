@@ -1,32 +1,25 @@
 #pragma once
-
 #include "matrix.hpp"
 #include "pendulum_model.hpp"
+#include "filter_interface.hpp"
 
-// Базовый интерфейс (чтобы сокомандник мог подтянуть свой EKF)
-class FilterInterface {
-public:
-    virtual ~FilterInterface() = default;
-    virtual void predict() = 0;
-    virtual void update(const Vec1 &z) = 0;
-};
+namespace kalman_project
+{
 
-// Контракт EKF (как ты просил для связи с его кодом)
-struct EKF : public FilterInterface {
-    Vec2 x;         // Вектор состояния
-    Mat22 P;        // Ковариационная матрица ошибки
-    Mat22 Q;        // Ковариация шума процесса
-    Mat22 R;        // Ковариация шума измерения (упрощенно 2x2 для совместимости)
+    class LinearKalmanFilter : public IFilter {
+    public:
+        explicit LinearKalmanFilter(const PendulumModel &model);
 
-    PendulumParams params;
+        void init(const Vec2 &x0, const Mat2x2 &P0) override;
+        void predict() override;
+        void update(double z) override;
+        Vec2 state() const override;
+        Mat2x2 covariance() const override;
 
-    // Функция измерения (h)
-    Vec1 h(const Vec2 &x) const;
+    private:
+        PendulumModel model_;
+        Vec2 x_;
+        Mat2x2 P_;
+    };
 
-    // Якобиан измерения (H)
-    Matrix<1, 2> H(const Vec2 &x) const;
-
-    // Методы из интерфейса
-    void predict() override;
-    void update(const Vec1 &z) override;
-};
+} // namespace kalman_project
