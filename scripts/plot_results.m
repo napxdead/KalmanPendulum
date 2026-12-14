@@ -60,8 +60,8 @@ for i = 1:numel(exp_names)
             tr.time       = raw_traj(:, 1);
             tr.theta_true = raw_traj(:, 2);
             tr.omega_true = raw_traj(:, 3);
-            tr.z_theta    = raw_traj(:, 4);
-            tr.z_omega    = raw_traj(:, 5);
+            tr.y_theta    = raw_traj(:, 4);
+            tr.y_omega    = raw_traj(:, 5);
             tr.theta_ekf  = raw_traj(:, 6);
             tr.omega_ekf  = raw_traj(:, 7);
             traj_data.(name) = tr;
@@ -143,7 +143,7 @@ if all(cellfun(@(k) isfield(rmse_data, k), sensor_keys))
     end
     hold off;
     xlabel("Time t, s");
-    ylabel("RMSE_{\\theta}, rad/s");
+    ylabel("RMSE_{\\theta}, rad");
     title("EKF theta RMSE: 1 vs 2 sensors");
     legend(sensor_labels, "location", "northeastoutside");
 
@@ -182,12 +182,12 @@ if isfield(traj_data, "ekf_base_1s")
     hold on; grid on;
     plot(tr.time, tr.theta_true, "LineWidth", 1.8);
     plot(tr.time, tr.theta_ekf, "--", "LineWidth", 1.8);
-    plot(tr.time, tr.z_theta, ".", "MarkerSize", 6);
+    plot(tr.time, tr.y_theta, ".", "MarkerSize", 6);
     hold off;
     xlabel("Time t, s");
     ylabel("theta, rad");
     title("Angle theta: true, EKF, measurement");
-    legend({"True theta", "EKF theta", "z_{\\theta}"}, "location", "northeastoutside");
+    legend({"True theta", "EKF theta", "y_{\\theta}"}, "location", "northeastoutside");
 
     subplot(2, 1, 2);
     hold on; grid on;

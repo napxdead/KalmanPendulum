@@ -5,6 +5,7 @@
 #include <iostream>
 #include <string>
 #include <vector>
+#include <sstream>
 
 namespace
 {
@@ -62,6 +63,7 @@ int main()
       const double r_omega = 0.04;
       const int num_steps = 200;
       const int mc_runs = 1000;
+      const unsigned int common_seed = 100u;
 
       std::vector<EkfExperimentConfig> configs = {
           // Базовая конфигурация EKF (1 датчик, номинальные Q и R)
@@ -70,7 +72,7 @@ int main()
               x0_true, x0_est, P0,
               base_params, base_params,
               SensorMode::OneSensorAngle, r_omega,
-              num_steps, mc_runs, 100u
+              num_steps, mc_runs, common_seed
           },
           // Серия шумов: повышенный шум измерения R
           {
@@ -78,7 +80,7 @@ int main()
               x0_true, x0_est, P0,
               high_r_params, high_r_params,
               SensorMode::OneSensorAngle, r_omega,
-              num_steps, mc_runs, 200u
+              num_steps, mc_runs, common_seed
           },
           // Серия шумов: повышенный шум процесса Q
           {
@@ -86,7 +88,7 @@ int main()
               x0_true, x0_est, P0,
               high_q_params, high_q_params,
               SensorMode::OneSensorAngle, r_omega,
-              num_steps, mc_runs, 300u
+              num_steps, mc_runs, common_seed
           },
           // Серия датчиков: 2 датчика при номинальных шумах
           {
@@ -94,7 +96,7 @@ int main()
               x0_true, x0_est, P0,
               base_params, base_params,
               SensorMode::TwoSensorsAngleOmega, r_omega,
-              num_steps, mc_runs, 400u
+              num_steps, mc_runs, common_seed
           },
           // Кросс-проверка: 2 датчика при повышенном шуме измерения угла R
           {
@@ -102,7 +104,7 @@ int main()
               x0_true, x0_est, P0,
               high_r_params, high_r_params,
               SensorMode::TwoSensorsAngleOmega, r_omega,
-              num_steps, mc_runs, 500u
+              num_steps, mc_runs, common_seed
           }
       };
 
@@ -115,29 +117,27 @@ int main()
          saveEkfResultCsv(res, "results/" + cfg.name);
          results.push_back(res);
       }
-
-      std::cout << "\n=== Сводная таблица ARMSE (EKF) ===\n";
       std::cout << std::left
-         << std::setw(18) << "Конфигурация"
-         << std::setw(14) << "Датчики"
-         << std::setw(14) << "Q_11 / R_00"
+         << std::setw(18) << "Конфигурация      "
+         << std::setw(18) << "Датчики       "
+         << std::setw(16) << "Q_11 / R_00"
          << std::setw(16) << "ARMSE_theta"
          << std::setw(16) << "ARMSE_omega" << "\n";
-      std::cout << std::string(78, '-') << "\n";
+      std::cout << std::string(80, '-') << "\n";
 
       for (std::size_t i = 0; i < configs.size(); ++i)
       {
          const auto &cfg = configs[i];
          const auto &res = results[i];
 
-         std::string qr_info =
-            std::to_string(cfg.filter_params.Q(1, 1)).substr(0, 6) + " / " +
-            std::to_string(cfg.filter_params.R(0, 0)).substr(0, 4);
+         std::ostringstream qr_stream;
+         qr_stream << std::defaultfloat << std::setprecision(3)
+            << cfg.filter_params.Q(1, 1) << " / " << cfg.filter_params.R(0, 0);
 
          std::cout << std::left
             << std::setw(18) << res.name
             << std::setw(14) << sensorModeLabel(res.sensor_mode)
-            << std::setw(14) << qr_info
+            << std::setw(16) << qr_stream.str()
             << std::setw(16) << std::fixed << std::setprecision(6) << res.armse_theta
             << std::setw(16) << std::fixed << std::setprecision(6) << res.armse_omega << "\n";
       }

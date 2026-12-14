@@ -17,23 +17,23 @@ namespace kalman_project
       initialized_ = true;
    }
 
-   Mat2x2 ExtendedKalmanFilter::computeJacobianF(const Vec2 &x) const
+   Mat2x2 ExtendedKalmanFilter::computeJacobianPhi(const Vec2 &x) const
    {
       const ModelParams &p = model_.params();
       const double theta = x(0, 0);
 
-      // Дискретная модель перехода f(x):
-      //   theta_next = theta + omega * dt
-      //   omega_next = omega + (-k * omega - (g / L) * sin(theta)) * dt
-      // Матрица частных производных df/dx:
+      // Дискретная модель перехода f(x_k):
+      //   theta_{k+1} = theta_k + omega_k * dt
+      //   omega_{k+1} = omega_k + (-k * omega_k - (g / L) * sin(theta_k)) * dt
+      // Матрица частных производных Phi(x) = \nabla_x^T f(x):
       //   [ 1,                          dt         ]
       //   [ -(g / L) * cos(theta) * dt, 1 - k * dt ]
-      Mat2x2 F;
-      F(0, 0) = 1.0;
-      F(0, 1) = p.dt;
-      F(1, 0) = -(p.g / p.L) * std::cos(theta) * p.dt;
-      F(1, 1) = 1.0 - p.k * p.dt;
-      return F;
+      Mat2x2 Phi;
+      Phi(0, 0) = 1.0;
+      Phi(0, 1) = p.dt;
+      Phi(1, 0) = -(p.g / p.L) * std::cos(theta) * p.dt;
+      Phi(1, 1) = 1.0 - p.k * p.dt;
+      return Phi;
    }
 
    void ExtendedKalmanFilter::predict()
@@ -43,52 +43,23 @@ namespace kalman_project
          throw std::logic_error("ExtendedKalmanFilter::predict(): фильтр не инициализирован.");
       }
 
-      // 1. Якобиан вычисляется в точке предыдущей апостериорной оценки x_{m-1|m-1}
-      //    ДО обновления вектора состояния прогнозом.
-      const Mat2x2 F = computeJacobianF(x_);
+      // 1. Якобиан перехода Phi(x(k|k)) вычисляется в точке текущей оценки x(k|k)
+      //    ДО обновления вектора состояния прогнозом (формула 6.53).
+      const Mat2x2 Phi = computeJacobianPhi(x_);
 
-      // 2. Нелинейный прогноз состояния: x_{m|m-1} = f(x_{m-1|m-1}).
+      // 2. Экстраполяция состояния: x(k+1|k) = f(x(k|k)) (формула 6.51).
       x_ = model_.stepNonlinearEuler(x_);
 
-      // 3. Прогноз ковариации ошибки: P_{m|m-1} = F * P_{m-1|m-1} * F^T + Q.
-      P_ = F * P_ * F.transpose() + model_.params().Q;
+      // 3. Ковариация ошибки экстраполяции: P(k+1|k) = Phi * P(k|k) * Phi^T + Q_k,
+      //    где G_k = E (единичная матрица) (формула 6.52).
+      P_ = Phi * P_ * Phi.transpose() + model_.params().Q;
    }
 
-   void ExtendedKalmanFilter::update(double z)
+   void ExtendedKalmanFilter::update(double y)
    {
-      if (!initialized_)
-      {
-         throw std::logic_error("ExtendedKalmanFilter::update(): фильтр не инициализирован.");
-      }
-
-      const Mat1x2 H = model_.matrixH();
-      const Mat1x1 &R = model_.params().R;
-
-      // 1. Невязка измерения (инновация): y_m = z_m - H * x_{m|m-1}.
-      Mat1x1 z_meas;
-      z_meas(0, 0) = z;
-      const Mat1x1 innovation = z_meas - H * x_;
-
-      // 2. Ковариация невязки: S_m = H * P_{m|m-1} * H^T + R.
-      const Mat1x1 S = H * P_ * H.transpose() + R;
-
-      // 3. Коэффициент усиления Калмана: K_m = P_{m|m-1} * H^T * S_m^{-1}.
-      //    При вырожденной S метод inverse() бросит std::runtime_error.
-      const Mat2x1 K = P_ * H.transpose() * S.inverse();
-
-      // 4. Коррекция оценки состояния: x_{m|m} = x_{m|m-1} + K_m * y_m.
-      x_ = x_ + K * innovation;
-
-      // 5. Коррекция ковариации по стабилизированной формуле Джозефа:
-      //    P_{m|m} = (I - K * H) * P_{m|m-1} * (I - K * H)^T + K * R * K^T.
-      const Mat2x2 I = Mat2x2::identity();
-      const Mat2x2 I_minus_KH = I - K * H;
-      P_ = I_minus_KH * P_ * I_minus_KH.transpose() + K * R * K.transpose();
-
-      // Явная симметризация для устранения погрешности округления на уровне 1e-16.
-      const double off_diag = 0.5 * (P_(0, 1) + P_(1, 0));
-      P_(0, 1) = off_diag;
-      P_(1, 0) = off_diag;
+      Mat1x1 y_meas;
+      y_meas(0, 0) = y;
+      update(y_meas, model_.matrixH(), model_.params().R);
    }
 
    Vec2 ExtendedKalmanFilter::state() const

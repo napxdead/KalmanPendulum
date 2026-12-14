@@ -1,7 +1,8 @@
 #pragma once
 
-#include "pendulum_model.hpp"
 #include "ekf.hpp"
+#include "pendulum_model.hpp"
+
 #include <string>
 #include <vector>
 
@@ -10,8 +11,8 @@ namespace kalman_project
 
    enum class SensorMode
    {
-      OneSensorAngle,     // Измеряется только угол theta (1 датчик)
-      TwoSensorsAngleOmega // Измеряются угол theta и скорость omega (2 датчика)
+      OneSensorAngle,       // Измеряется только угол theta (1 датчик)
+      TwoSensorsAngleOmega  // Измеряются угол theta и скорость omega (2 датчика)
    };
 
    struct EkfExperimentConfig
@@ -23,7 +24,7 @@ namespace kalman_project
       ModelParams true_params;   // Параметры для генерации истинной траектории и шумов
       ModelParams filter_params; // Параметры, используемые внутри EKF (Q, R, dt, g, L, k)
       SensorMode sensor_mode = SensorMode::OneSensorAngle;
-      double r_omega = 0.04;     // Дисперсия шума 2-го датчика (угловая скорость), если включён
+      double r_omega = 0.04;     // Дисперсия шума v_omega 2-го датчика, если включён
       int num_steps = 200;
       int monte_carlo_runs = 1000;
       unsigned int base_seed = 42u;
@@ -43,8 +44,8 @@ namespace kalman_project
       double time = 0.0;
       double theta_true = 0.0;
       double omega_true = 0.0;
-      double z_theta = 0.0;
-      double z_omega = 0.0; // 0.0 в режиме одного датчика
+      double y_theta = 0.0;
+      double y_omega = 0.0; // 0.0 в режиме одного датчика
       double theta_ekf = 0.0;
       double omega_ekf = 0.0;
    };

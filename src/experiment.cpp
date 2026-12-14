@@ -1,4 +1,5 @@
 #include "experiment.hpp"
+
 #include <algorithm>
 #include <cmath>
 #include <fstream>
@@ -8,70 +9,6 @@
 
 namespace kalman_project
 {
-
-   namespace
-   {
-      void ekfStepOneSensor(
-         ExtendedKalmanFilter &ekf,
-         double z_theta)
-      {
-         ekf.predict();
-         ekf.update(z_theta);
-      }
-
-      void ekfStepTwoSensors(
-         const PendulumModel &model,
-         Vec2 &x_est,
-         Mat2x2 &P_est,
-         double z_theta,
-         double z_omega,
-         double r_omega)
-      {
-         x_est = model.stepNonlinearEuler(x_est);
-
-         const double dt = model.params().dt;
-         const double g_over_L = model.params().g / model.params().L;
-         const double damp = model.params().k;
-         const double theta = x_est(0, 0);
-
-         Mat2x2 F_jac;
-         F_jac(0, 0) = 1.0;
-         F_jac(0, 1) = dt;
-         F_jac(1, 0) = -g_over_L * std::cos(theta) * dt;
-         F_jac(1, 1) = 1.0 - damp * dt;
-
-         P_est = F_jac * P_est * F_jac.transpose() + model.params().Q;
-
-         const double r_theta = model.params().R(0, 0);
-         const double s00 = P_est(0, 0) + r_theta;
-         const double s01 = P_est(0, 1);
-         const double s10 = P_est(1, 0);
-         const double s11 = P_est(1, 1) + r_omega;
-
-         const double det = s00 * s11 - s01 * s10;
-         if (std::abs(det) < 1e-15)
-         {
-            throw std::runtime_error("Singular innovation covariance matrix in 2-sensor EKF");
-         }
-
-         Mat2x2 S_inv;
-         S_inv(0, 0) = s11 / det;
-         S_inv(0, 1) = -s01 / det;
-         S_inv(1, 0) = -s10 / det;
-         S_inv(1, 1) = s00 / det;
-
-         Mat2x2 K = P_est * S_inv;
-
-         Vec2 innov;
-         innov(0, 0) = z_theta - x_est(0, 0);
-         innov(1, 0) = z_omega - x_est(1, 0);
-
-         x_est = x_est + K * innov;
-
-         Mat2x2 I = Mat2x2::identity();
-         P_est = (I - K) * P_est;
-      }
-   } // namespace
 
    EkfExperimentResult runEkfMonteCarlo(const EkfExperimentConfig &cfg)
    {
@@ -94,22 +31,25 @@ namespace kalman_project
       std::vector<double> sum_var_omega(cfg.num_steps, 0.0);
 
       const double dt = cfg.true_params.dt;
-      const double sigma_z_omega = std::sqrt(cfg.r_omega);
+      const double sigma_v_omega = std::sqrt(cfg.r_omega);
+
+      // Матрица измерений H = E и матрица ковариации шума измерений R_{k+1} для 2 датчиков
+      const Mat2x2 H_two = Mat2x2::identity();
+      Mat2x2 R_two = Mat2x2::zero();
+      R_two(0, 0) = cfg.filter_params.R(0, 0);
+      R_two(1, 1) = cfg.r_omega;
 
       for (int run = 0; run < cfg.monte_carlo_runs; ++run)
       {
          const unsigned int run_seed = cfg.base_seed + static_cast<unsigned int>(run) * 7919u;
-         std::vector<SimulationSample> traj = true_model.simulateTrajectory(
+         const std::vector<SimulationSample> traj = true_model.simulateTrajectory(
             cfg.x0_true, cfg.num_steps, run_seed);
 
-         std::mt19937 omega_sensor_rng(run_seed + 104729u);
-         std::normal_distribution<double> noise_z_omega(0.0, sigma_z_omega);
+         std::mt19937 v_omega_rng(run_seed + 104729u);
+         std::normal_distribution<double> noise_v_omega(0.0, sigma_v_omega);
 
          ExtendedKalmanFilter ekf(filter_model);
          ekf.init(cfg.x0_est, cfg.P0);
-
-         Vec2 x_two = cfg.x0_est;
-         Mat2x2 P_two = cfg.P0;
 
          if (run == 0)
          {
@@ -119,26 +59,26 @@ namespace kalman_project
          for (int k = 0; k < cfg.num_steps; ++k)
          {
             const Vec2 &x_true = traj[k].true_state;
-            const double z_theta = traj[k].measurement;
-            const double z_omega = (cfg.sensor_mode == SensorMode::TwoSensorsAngleOmega)
-               ? (x_true(1, 0) + noise_z_omega(omega_sensor_rng))
+            const double y_theta = traj[k].y;
+            const double y_omega = (cfg.sensor_mode == SensorMode::TwoSensorsAngleOmega)
+               ? (x_true(1, 0) + noise_v_omega(v_omega_rng))
                : 0.0;
 
-            Vec2 x_hat;
-            Mat2x2 P_hat;
-
+            ekf.predict();
             if (cfg.sensor_mode == SensorMode::OneSensorAngle)
             {
-               ekfStepOneSensor(ekf, z_theta);
-               x_hat = ekf.state();
-               P_hat = ekf.covariance();
+               ekf.update(y_theta);
             }
             else
             {
-               ekfStepTwoSensors(filter_model, x_two, P_two, z_theta, z_omega, cfg.r_omega);
-               x_hat = x_two;
-               P_hat = P_two;
+               Vec2 y_vec;
+               y_vec(0, 0) = y_theta;
+               y_vec(1, 0) = y_omega;
+               ekf.update(y_vec, H_two, R_two);
             }
+
+            const Vec2 x_hat = ekf.state();
+            const Mat2x2 P_hat = ekf.covariance();
 
             const double err_theta = x_true(0, 0) - x_hat(0, 0);
             const double err_omega = x_true(1, 0) - x_hat(1, 0);
@@ -154,8 +94,8 @@ namespace kalman_project
                    traj[k].t,
                    x_true(0, 0),
                    x_true(1, 0),
-                   z_theta,
-                   z_omega,
+                   y_theta,
+                   y_omega,
                    x_hat(0, 0),
                    x_hat(1, 0)
                   });
@@ -201,15 +141,15 @@ namespace kalman_project
       }
 
       std::ofstream traj_file(prefix_path + "_traj.csv");
-      traj_file << "time,theta_true,omega_true,z_theta,z_omega,theta_ekf,omega_ekf\n";
+      traj_file << "time,theta_true,omega_true,y_theta,y_omega,theta_ekf,omega_ekf\n";
       traj_file << std::setprecision(8);
       for (const auto &p : res.sample_trajectory)
       {
          traj_file << p.time << ","
             << p.theta_true << ","
             << p.omega_true << ","
-            << p.z_theta << ","
-            << p.z_omega << ","
+            << p.y_theta << ","
+            << p.y_omega << ","
             << p.theta_ekf << ","
             << p.omega_ekf << "\n";
       }

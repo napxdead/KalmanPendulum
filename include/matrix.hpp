@@ -6,9 +6,6 @@
 
 namespace kalman_project
 {
-
-    constexpr double kPi = 3.14159265358979323846;
-
     template <std::size_t Rows, std::size_t Cols>
     class Matrix {
     private:
