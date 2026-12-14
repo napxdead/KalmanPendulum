@@ -1,456 +1,218 @@
 #include "experiment.hpp"
-
 #include <algorithm>
 #include <cmath>
-#include <filesystem>
 #include <fstream>
 #include <iomanip>
-#include <iostream>
-#include <locale>
-#include <sstream>
+#include <random>
 #include <stdexcept>
-
-#include "ekf.hpp"
-#include "kalman_filter.hpp"
 
 namespace kalman_project
 {
+
    namespace
    {
-
-      struct TrajectoryRow
+      void ekfStepOneSensor(
+         ExtendedKalmanFilter &ekf,
+         double z_theta)
       {
-         double t = 0.0;
-         double theta_true = 0.0;
-         double omega_true = 0.0;
-         double z_meas = 0.0;
-         double theta_kf = 0.0;
-         double omega_kf = 0.0;
-         double theta_ekf = 0.0;
-         double omega_ekf = 0.0;
-         double sigma_theta_kf = 0.0;
-         double sigma_omega_kf = 0.0;
-         double sigma_theta_ekf = 0.0;
-         double sigma_omega_ekf = 0.0;
-      };
-
-      // Определяет корректный путь к папке results независимо от того, запущен .exe
-      // из корня проекта (MSVS) или из подкаталога сборки (x64/Debug или x64/Release).
-      std::filesystem::path resolveOutputDirectory(const std::string &configured_dir)
-      {
-         namespace fs = std::filesystem;
-         const fs::path direct_path(configured_dir);
-         if (fs::exists(direct_path))
-         {
-            return direct_path;
-         }
-
-         const fs::path parent_path = fs::path("..") / ".." / configured_dir;
-         if (fs::exists(parent_path))
-         {
-            return parent_path;
-         }
-
-         fs::create_directories(direct_path);
-         return direct_path;
+         ekf.predict();
+         ekf.update(z_theta);
       }
 
-      double computeGainPercent(double kf_value, double ekf_value)
+      void ekfStepTwoSensors(
+         const PendulumModel &model,
+         Vec2 &x_est,
+         Mat2x2 &P_est,
+         double z_theta,
+         double z_omega,
+         double r_omega)
       {
-         if (kf_value <= 0.0)
+         x_est = model.stepNonlinearEuler(x_est);
+
+         const double dt = model.params().dt;
+         const double g_over_L = model.params().g / model.params().L;
+         const double damp = model.params().k;
+         const double theta = x_est(0, 0);
+
+         Mat2x2 F_jac;
+         F_jac(0, 0) = 1.0;
+         F_jac(0, 1) = dt;
+         F_jac(1, 0) = -g_over_L * std::cos(theta) * dt;
+         F_jac(1, 1) = 1.0 - damp * dt;
+
+         P_est = F_jac * P_est * F_jac.transpose() + model.params().Q;
+
+         const double r_theta = model.params().R(0, 0);
+         const double s00 = P_est(0, 0) + r_theta;
+         const double s01 = P_est(0, 1);
+         const double s10 = P_est(1, 0);
+         const double s11 = P_est(1, 1) + r_omega;
+
+         const double det = s00 * s11 - s01 * s10;
+         if (std::abs(det) < 1e-15)
          {
-            return 0.0;
+            throw std::runtime_error("Singular innovation covariance matrix in 2-sensor EKF");
          }
-         return ((kf_value - ekf_value) / kf_value) * 100.0;
+
+         Mat2x2 S_inv;
+         S_inv(0, 0) = s11 / det;
+         S_inv(0, 1) = -s01 / det;
+         S_inv(1, 0) = -s10 / det;
+         S_inv(1, 1) = s00 / det;
+
+         Mat2x2 K = P_est * S_inv;
+
+         Vec2 innov;
+         innov(0, 0) = z_theta - x_est(0, 0);
+         innov(1, 0) = z_omega - x_est(1, 0);
+
+         x_est = x_est + K * innov;
+
+         Mat2x2 I = Mat2x2::identity();
+         P_est = (I - K) * P_est;
       }
-
-      // Подсчитывает число символов (кодовых точек) в строке UTF-8 для ровного выравнивания кириллицы.
-      std::size_t utf8Length(const std::string &text)
-      {
-         std::size_t count = 0;
-         for (unsigned char ch : text)
-         {
-            if ((ch & 0xC0u) != 0x80u)
-            {
-               ++count;
-            }
-         }
-         return count;
-      }
-
-      std::string padRightUtf8(const std::string &text, std::size_t width)
-      {
-         const std::size_t len = utf8Length(text);
-         if (len >= width)
-         {
-            return text;
-         }
-         return text + std::string(width - len, ' ');
-      }
-
-      void writeTrajectoryCsv(
-         const std::filesystem::path &file_path,
-         const std::vector<TrajectoryRow> &rows)
-      {
-         std::ofstream out(file_path);
-         if (!out.is_open())
-         {
-            throw std::runtime_error("Не удалось открыть файл для записи: " + file_path.string());
-         }
-
-         // Классическая локаль гарантирует точку в качестве десятичного разделителя в CSV.
-         out.imbue(std::locale::classic());
-         out << std::setprecision(10);
-
-         out << "t,theta_true,omega_true,z_meas,"
-            << "theta_kf,omega_kf,theta_ekf,omega_ekf,"
-            << "sigma_theta_kf,sigma_omega_kf,sigma_theta_ekf,sigma_omega_ekf\n";
-
-         for (const TrajectoryRow &row : rows)
-         {
-            out << row.t << ','
-               << row.theta_true << ','
-               << row.omega_true << ','
-               << row.z_meas << ','
-               << row.theta_kf << ','
-               << row.omega_kf << ','
-               << row.theta_ekf << ','
-               << row.omega_ekf << ','
-               << row.sigma_theta_kf << ','
-               << row.sigma_omega_kf << ','
-               << row.sigma_theta_ekf << ','
-               << row.sigma_omega_ekf << '\n';
-         }
-      }
-
-      void writeRmseCsv(
-         const std::filesystem::path &file_path,
-         const std::vector<double> &time_grid,
-         const std::vector<double> &rmse_theta_kf,
-         const std::vector<double> &rmse_omega_kf,
-         const std::vector<double> &rmse_theta_ekf,
-         const std::vector<double> &rmse_omega_ekf,
-         const std::vector<double> &mean_sigma_theta_ekf,
-         const std::vector<double> &mean_sigma_omega_ekf)
-      {
-         std::ofstream out(file_path);
-         if (!out.is_open())
-         {
-            throw std::runtime_error("Не удалось открыть файл для записи: " + file_path.string());
-         }
-
-         out.imbue(std::locale::classic());
-         out << std::setprecision(10);
-
-         out << "t,rmse_theta_kf,rmse_omega_kf,"
-            << "rmse_theta_ekf,rmse_omega_ekf,"
-            << "mean_sigma_theta_ekf,mean_sigma_omega_ekf\n";
-
-         const std::size_t steps = time_grid.size();
-         for (std::size_t m = 0; m < steps; ++m)
-         {
-            out << time_grid[m] << ','
-               << rmse_theta_kf[m] << ','
-               << rmse_omega_kf[m] << ','
-               << rmse_theta_ekf[m] << ','
-               << rmse_omega_ekf[m] << ','
-               << mean_sigma_theta_ekf[m] << ','
-               << mean_sigma_omega_ekf[m] << '\n';
-         }
-      }
-
    } // namespace
 
-   std::vector<ExperimentMode> defaultExperimentModes()
+   EkfExperimentResult runEkfMonteCarlo(const EkfExperimentConfig &cfg)
    {
-      return {
-          { "small",  "Валидация (малые углы)",     10.0,  0.0 },
-          { "medium", "Умеренная нелинейность",     60.0,  0.0 },
-          { "large",  "Сильная нелинейность",       150.0, 0.0 }
-      };
-   }
-
-   ModeSummary runModeExperiment(
-      const PendulumModel &model,
-      const ExperimentMode &mode,
-      const ExperimentConfig &config)
-   {
-      if (config.num_steps <= 0 || config.num_runs <= 0)
+      if (cfg.num_steps <= 0 || cfg.monte_carlo_runs <= 0)
       {
-         throw std::invalid_argument("Число шагов и число прогонов Монте-Карло должны быть положительными.");
+         throw std::invalid_argument("num_steps and monte_carlo_runs must be positive");
       }
 
-      const std::size_t M = static_cast<std::size_t>(config.num_steps);
-      const std::size_t N = static_cast<std::size_t>(config.num_runs);
+      PendulumModel true_model(cfg.true_params);
+      PendulumModel filter_model(cfg.filter_params);
 
-      const double theta0_rad = mode.theta0_deg * kPi / 180.0;
-      Vec2 x0;
-      x0(0, 0) = theta0_rad;
-      x0(1, 0) = mode.omega0;
+      EkfExperimentResult res;
+      res.name = cfg.name;
+      res.sensor_mode = cfg.sensor_mode;
+      res.step_metrics.resize(cfg.num_steps);
 
-      Mat2x2 P0 = Mat2x2::zero();
-      P0(0, 0) = config.init_var_theta;
-      P0(1, 1) = config.init_var_omega;
+      std::vector<double> sum_sq_theta(cfg.num_steps, 0.0);
+      std::vector<double> sum_sq_omega(cfg.num_steps, 0.0);
+      std::vector<double> sum_var_theta(cfg.num_steps, 0.0);
+      std::vector<double> sum_var_omega(cfg.num_steps, 0.0);
 
-      std::vector<double> time_grid(M, 0.0);
-      std::vector<double> sum_sq_err_theta_kf(M, 0.0);
-      std::vector<double> sum_sq_err_omega_kf(M, 0.0);
-      std::vector<double> sum_sq_err_theta_ekf(M, 0.0);
-      std::vector<double> sum_sq_err_omega_ekf(M, 0.0);
-      std::vector<double> sum_var_theta_ekf(M, 0.0);
-      std::vector<double> sum_var_omega_ekf(M, 0.0);
+      const double dt = cfg.true_params.dt;
+      const double sigma_z_omega = std::sqrt(cfg.r_omega);
 
-      std::vector<TrajectoryRow> first_run_rows;
-      first_run_rows.reserve(M);
-
-      for (std::size_t run = 0; run < N; ++run)
+      for (int run = 0; run < cfg.monte_carlo_runs; ++run)
       {
-         const unsigned int seed = config.base_seed + static_cast<unsigned int>(run);
-         const std::vector<SimulationSample> samples =
-            model.simulateTrajectory(x0, config.num_steps, seed);
+         const unsigned int run_seed = cfg.base_seed + static_cast<unsigned int>(run) * 7919u;
+         std::vector<SimulationSample> traj = true_model.simulateTrajectory(
+            cfg.x0_true, cfg.num_steps, run_seed);
 
-         if (samples.size() != M)
+         std::mt19937 omega_sensor_rng(run_seed + 104729u);
+         std::normal_distribution<double> noise_z_omega(0.0, sigma_z_omega);
+
+         ExtendedKalmanFilter ekf(filter_model);
+         ekf.init(cfg.x0_est, cfg.P0);
+
+         Vec2 x_two = cfg.x0_est;
+         Mat2x2 P_two = cfg.P0;
+
+         if (run == 0)
          {
-            throw std::runtime_error(
-               "simulateTrajectory вернул неожиданное число отсчётов (ожидалось num_steps).");
+            res.sample_trajectory.reserve(cfg.num_steps);
          }
 
-         // Оба фильтра получают строго одинаковое начальное состояние и одни и те же измерения.
-         LinearKalmanFilter kf(model);
-         ExtendedKalmanFilter ekf(model);
-         kf.init(x0, P0);
-         ekf.init(x0, P0);
-
-         for (std::size_t m = 0; m < M; ++m)
+         for (int k = 0; k < cfg.num_steps; ++k)
          {
-            const SimulationSample &sample = samples[m];
-            if (run == 0)
+            const Vec2 &x_true = traj[k].true_state;
+            const double z_theta = traj[k].measurement;
+            const double z_omega = (cfg.sensor_mode == SensorMode::TwoSensorsAngleOmega)
+               ? (x_true(1, 0) + noise_z_omega(omega_sensor_rng))
+               : 0.0;
+
+            Vec2 x_hat;
+            Mat2x2 P_hat;
+
+            if (cfg.sensor_mode == SensorMode::OneSensorAngle)
             {
-               time_grid[m] = sample.t;
+               ekfStepOneSensor(ekf, z_theta);
+               x_hat = ekf.state();
+               P_hat = ekf.covariance();
+            }
+            else
+            {
+               ekfStepTwoSensors(filter_model, x_two, P_two, z_theta, z_omega, cfg.r_omega);
+               x_hat = x_two;
+               P_hat = P_two;
             }
 
-            kf.predict();
-            kf.update(sample.measurement);
+            const double err_theta = x_true(0, 0) - x_hat(0, 0);
+            const double err_omega = x_true(1, 0) - x_hat(1, 0);
 
-            ekf.predict();
-            ekf.update(sample.measurement);
-
-            const Vec2 x_kf = kf.state();
-            const Mat2x2 P_kf = kf.covariance();
-            const Vec2 x_ekf = ekf.state();
-            const Mat2x2 P_ekf = ekf.covariance();
-
-            const double err_theta_kf = sample.true_state(0, 0) - x_kf(0, 0);
-            const double err_omega_kf = sample.true_state(1, 0) - x_kf(1, 0);
-            const double err_theta_ekf = sample.true_state(0, 0) - x_ekf(0, 0);
-            const double err_omega_ekf = sample.true_state(1, 0) - x_ekf(1, 0);
-
-            sum_sq_err_theta_kf[m] += err_theta_kf * err_theta_kf;
-            sum_sq_err_omega_kf[m] += err_omega_kf * err_omega_kf;
-            sum_sq_err_theta_ekf[m] += err_theta_ekf * err_theta_ekf;
-            sum_sq_err_omega_ekf[m] += err_omega_ekf * err_omega_ekf;
-
-            const double var_theta_ekf = std::max(0.0, P_ekf(0, 0));
-            const double var_omega_ekf = std::max(0.0, P_ekf(1, 1));
-            sum_var_theta_ekf[m] += var_theta_ekf;
-            sum_var_omega_ekf[m] += var_omega_ekf;
+            sum_sq_theta[k] += err_theta * err_theta;
+            sum_sq_omega[k] += err_omega * err_omega;
+            sum_var_theta[k] += std::max(0.0, P_hat(0, 0));
+            sum_var_omega[k] += std::max(0.0, P_hat(1, 1));
 
             if (run == 0)
             {
-               TrajectoryRow row;
-               row.t = sample.t;
-               row.theta_true = sample.true_state(0, 0);
-               row.omega_true = sample.true_state(1, 0);
-               row.z_meas = sample.measurement;
-               row.theta_kf = x_kf(0, 0);
-               row.omega_kf = x_kf(1, 0);
-               row.theta_ekf = x_ekf(0, 0);
-               row.omega_ekf = x_ekf(1, 0);
-               row.sigma_theta_kf = std::sqrt(std::max(0.0, P_kf(0, 0)));
-               row.sigma_omega_kf = std::sqrt(std::max(0.0, P_kf(1, 1)));
-               row.sigma_theta_ekf = std::sqrt(var_theta_ekf);
-               row.sigma_omega_ekf = std::sqrt(var_omega_ekf);
-               first_run_rows.push_back(row);
+               res.sample_trajectory.push_back({
+                   traj[k].t,
+                   x_true(0, 0),
+                   x_true(1, 0),
+                   z_theta,
+                   z_omega,
+                   x_hat(0, 0),
+                   x_hat(1, 0)
+                  });
             }
          }
       }
 
-      std::vector<double> rmse_theta_kf(M, 0.0);
-      std::vector<double> rmse_omega_kf(M, 0.0);
-      std::vector<double> rmse_theta_ekf(M, 0.0);
-      std::vector<double> rmse_omega_ekf(M, 0.0);
-      std::vector<double> mean_sigma_theta_ekf(M, 0.0);
-      std::vector<double> mean_sigma_omega_ekf(M, 0.0);
+      const double M = static_cast<double>(cfg.monte_carlo_runs);
+      double armse_th_acc = 0.0;
+      double armse_om_acc = 0.0;
 
-      double sum_rmse_theta_kf = 0.0;
-      double sum_rmse_omega_kf = 0.0;
-      double sum_rmse_theta_ekf = 0.0;
-      double sum_rmse_omega_ekf = 0.0;
-      double sum_rmse_total_kf = 0.0;
-      double sum_rmse_total_ekf = 0.0;
-
-      const double inv_N = 1.0 / static_cast<double>(N);
-      for (std::size_t m = 0; m < M; ++m)
+      for (int k = 0; k < cfg.num_steps; ++k)
       {
-         const double mse_theta_kf = sum_sq_err_theta_kf[m] * inv_N;
-         const double mse_omega_kf = sum_sq_err_omega_kf[m] * inv_N;
-         const double mse_theta_ekf = sum_sq_err_theta_ekf[m] * inv_N;
-         const double mse_omega_ekf = sum_sq_err_omega_ekf[m] * inv_N;
+         StepMetrics &m = res.step_metrics[k];
+         m.time = (k + 1) * dt;
+         m.rmse_theta = std::sqrt(sum_sq_theta[k] / M);
+         m.rmse_omega = std::sqrt(sum_sq_omega[k] / M);
+         m.sigma_theta = std::sqrt(sum_var_theta[k] / M);
+         m.sigma_omega = std::sqrt(sum_var_omega[k] / M);
 
-         rmse_theta_kf[m] = std::sqrt(mse_theta_kf);
-         rmse_omega_kf[m] = std::sqrt(mse_omega_kf);
-         rmse_theta_ekf[m] = std::sqrt(mse_theta_ekf);
-         rmse_omega_ekf[m] = std::sqrt(mse_omega_ekf);
-
-         mean_sigma_theta_ekf[m] = std::sqrt(sum_var_theta_ekf[m] * inv_N);
-         mean_sigma_omega_ekf[m] = std::sqrt(sum_var_omega_ekf[m] * inv_N);
-
-         sum_rmse_theta_kf += rmse_theta_kf[m];
-         sum_rmse_omega_kf += rmse_omega_kf[m];
-         sum_rmse_theta_ekf += rmse_theta_ekf[m];
-         sum_rmse_omega_ekf += rmse_omega_ekf[m];
-
-         // ||x - x_hat||_2^2 = e_theta^2 + e_omega^2, поэтому среднее по N равно mse_theta + mse_omega.
-         sum_rmse_total_kf += std::sqrt(mse_theta_kf + mse_omega_kf);
-         sum_rmse_total_ekf += std::sqrt(mse_theta_ekf + mse_omega_ekf);
+         armse_th_acc += m.rmse_theta;
+         armse_om_acc += m.rmse_omega;
       }
 
-      const std::filesystem::path out_dir = resolveOutputDirectory(config.output_dir);
-      writeTrajectoryCsv(out_dir / ("trajectory_" + mode.name + ".csv"), first_run_rows);
-      writeRmseCsv(
-         out_dir / ("rmse_" + mode.name + ".csv"),
-         time_grid,
-         rmse_theta_kf,
-         rmse_omega_kf,
-         rmse_theta_ekf,
-         rmse_omega_ekf,
-         mean_sigma_theta_ekf,
-         mean_sigma_omega_ekf);
+      res.armse_theta = armse_th_acc / static_cast<double>(cfg.num_steps);
+      res.armse_omega = armse_om_acc / static_cast<double>(cfg.num_steps);
 
-      const double inv_M = 1.0 / static_cast<double>(M);
-
-      ModeSummary summary;
-      summary.mode_name = mode.name;
-      summary.description = mode.description;
-      summary.theta0_deg = mode.theta0_deg;
-
-      summary.armse_theta_kf = sum_rmse_theta_kf * inv_M;
-      summary.armse_theta_ekf = sum_rmse_theta_ekf * inv_M;
-      summary.diff_theta = summary.armse_theta_kf - summary.armse_theta_ekf;
-      summary.gain_theta_pct = computeGainPercent(summary.armse_theta_kf, summary.armse_theta_ekf);
-
-      summary.armse_omega_kf = sum_rmse_omega_kf * inv_M;
-      summary.armse_omega_ekf = sum_rmse_omega_ekf * inv_M;
-      summary.diff_omega = summary.armse_omega_kf - summary.armse_omega_ekf;
-      summary.gain_omega_pct = computeGainPercent(summary.armse_omega_kf, summary.armse_omega_ekf);
-
-      summary.armse_total_kf = sum_rmse_total_kf * inv_M;
-      summary.armse_total_ekf = sum_rmse_total_ekf * inv_M;
-      summary.gain_total_pct = computeGainPercent(summary.armse_total_kf, summary.armse_total_ekf);
-
-      return summary;
+      return res;
    }
 
-   std::vector<ModeSummary> runAllExperiments(
-      const PendulumModel &model,
-      const ExperimentConfig &config)
+   void saveEkfResultCsv(const EkfExperimentResult &res, const std::string &prefix_path)
    {
-      const std::vector<ExperimentMode> modes = defaultExperimentModes();
-      std::vector<ModeSummary> summaries;
-      summaries.reserve(modes.size());
-
-      for (const ExperimentMode &mode : modes)
+      std::ofstream rmse_file(prefix_path + "_rmse.csv");
+      rmse_file << "time,rmse_theta,rmse_omega,sigma_theta,sigma_omega\n";
+      rmse_file << std::setprecision(8);
+      for (const auto &m : res.step_metrics)
       {
-         summaries.push_back(runModeExperiment(model, mode, config));
+         rmse_file << m.time << ","
+            << m.rmse_theta << ","
+            << m.rmse_omega << ","
+            << m.sigma_theta << ","
+            << m.sigma_omega << "\n";
       }
 
-      writeArmseTableCsv(summaries, config.output_dir);
-      return summaries;
-   }
-
-   void writeArmseTableCsv(
-      const std::vector<ModeSummary> &summaries,
-      const std::string &output_dir)
-   {
-      const std::filesystem::path out_dir = resolveOutputDirectory(output_dir);
-      const std::filesystem::path file_path = out_dir / "armse_table.csv";
-
-      std::ofstream out(file_path);
-      if (!out.is_open())
+      std::ofstream traj_file(prefix_path + "_traj.csv");
+      traj_file << "time,theta_true,omega_true,z_theta,z_omega,theta_ekf,omega_ekf\n";
+      traj_file << std::setprecision(8);
+      for (const auto &p : res.sample_trajectory)
       {
-         throw std::runtime_error("Не удалось открыть файл для записи: " + file_path.string());
+         traj_file << p.time << ","
+            << p.theta_true << ","
+            << p.omega_true << ","
+            << p.z_theta << ","
+            << p.z_omega << ","
+            << p.theta_ekf << ","
+            << p.omega_ekf << "\n";
       }
-
-      out.imbue(std::locale::classic());
-      out << std::setprecision(10);
-
-      out << "mode,theta0_deg,"
-         << "armse_theta_kf,armse_theta_ekf,diff_theta,gain_theta_pct,"
-         << "armse_omega_kf,armse_omega_ekf,diff_omega,gain_omega_pct,"
-         << "armse_total_kf,armse_total_ekf,gain_total_pct\n";
-
-      for (const ModeSummary &s : summaries)
-      {
-         out << s.mode_name << ','
-            << s.theta0_deg << ','
-            << s.armse_theta_kf << ','
-            << s.armse_theta_ekf << ','
-            << s.diff_theta << ','
-            << s.gain_theta_pct << ','
-            << s.armse_omega_kf << ','
-            << s.armse_omega_ekf << ','
-            << s.diff_omega << ','
-            << s.gain_omega_pct << ','
-            << s.armse_total_kf << ','
-            << s.armse_total_ekf << ','
-            << s.gain_total_pct << '\n';
-      }
-   }
-
-   void printArmseTableConsole(const std::vector<ModeSummary> &summaries)
-   {
-      const std::string divider(114, '-');
-
-      std::cout << "\nСводная таблица точности фильтрации (ARMSE, усреднение по Монте-Карло и времени):\n";
-      std::cout << divider << '\n';
-      std::cout << padRightUtf8("Режим", 10)
-         << padRightUtf8("Угол_0", 9)
-         << padRightUtf8("ARMSE_th KF", 14)
-         << padRightUtf8("ARMSE_th EKF", 14)
-         << padRightUtf8("Выигр. th", 12)
-         << padRightUtf8("ARMSE_om KF", 14)
-         << padRightUtf8("ARMSE_om EKF", 14)
-         << padRightUtf8("Выигр. om", 12)
-         << padRightUtf8("Выигр. общ.", 13) << '\n';
-      std::cout << divider << '\n';
-
-      for (const ModeSummary &s : summaries)
-      {
-         std::ostringstream deg_ss;
-         deg_ss << std::fixed << std::setprecision(0) << s.theta0_deg << " град";
-
-         std::ostringstream th_kf_ss, th_ekf_ss, th_gain_ss;
-         th_kf_ss << std::fixed << std::setprecision(5) << s.armse_theta_kf;
-         th_ekf_ss << std::fixed << std::setprecision(5) << s.armse_theta_ekf;
-         th_gain_ss << std::fixed << std::setprecision(1) << std::showpos << s.gain_theta_pct << '%';
-
-         std::ostringstream om_kf_ss, om_ekf_ss, om_gain_ss, tot_gain_ss;
-         om_kf_ss << std::fixed << std::setprecision(5) << s.armse_omega_kf;
-         om_ekf_ss << std::fixed << std::setprecision(5) << s.armse_omega_ekf;
-         om_gain_ss << std::fixed << std::setprecision(1) << std::showpos << s.gain_omega_pct << '%';
-         tot_gain_ss << std::fixed << std::setprecision(1) << std::showpos << s.gain_total_pct << '%';
-
-         std::cout << padRightUtf8(s.mode_name, 10)
-            << padRightUtf8(deg_ss.str(), 9)
-            << padRightUtf8(th_kf_ss.str(), 14)
-            << padRightUtf8(th_ekf_ss.str(), 14)
-            << padRightUtf8(th_gain_ss.str(), 12)
-            << padRightUtf8(om_kf_ss.str(), 14)
-            << padRightUtf8(om_ekf_ss.str(), 14)
-            << padRightUtf8(om_gain_ss.str(), 12)
-            << padRightUtf8(tot_gain_ss.str(), 13) << '\n';
-      }
-      std::cout << divider << "\n\n";
    }
 
 } // namespace kalman_project

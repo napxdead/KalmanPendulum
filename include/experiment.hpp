@@ -1,75 +1,65 @@
 #pragma once
 
+#include "pendulum_model.hpp"
+#include "ekf.hpp"
 #include <string>
 #include <vector>
-
-#include "pendulum_model.hpp"
 
 namespace kalman_project
 {
 
-// Параметры отдельного режима моделирования.
-   struct ExperimentMode
+   enum class SensorMode
    {
-      std::string name;        // Идентификатор режима для имён CSV-файлов ("small", "medium", "large")
-      std::string description; // Пояснение режима на русском языке для консольного отчёта
-      double theta0_deg = 0.0; // Начальный угол отклонения (градусы)
-      double omega0 = 0.0;     // Начальная угловая скорость (рад/с)
+      OneSensorAngle,     // Измеряется только угол theta (1 датчик)
+      TwoSensorsAngleOmega // Измеряются угол theta и скорость omega (2 датчика)
    };
 
-   // Общие настройки прогонов Монте-Карло и экспорта результатов.
-   struct ExperimentConfig
+   struct EkfExperimentConfig
    {
-      int num_steps = 1000;            // Число шагов дискретизации M (при dt = 0.01 с -> T = 10.0 с)
-      int num_runs = 200;              // Число независимых реализаций Монте-Карло N
-      unsigned int base_seed = 42u;    // Базовое зерно генератора (прогон i получает base_seed + i)
-      double init_var_theta = 0.1;     // Начальная дисперсия ошибки по углу P_{0|0}(0, 0)
-      double init_var_omega = 0.1;     // Начальная дисперсия ошибки по скорости P_{0|0}(1, 1)
-      std::string output_dir = "results"; // Каталог для сохранения CSV-файлов
+      std::string name;
+      Vec2 x0_true;
+      Vec2 x0_est;
+      Mat2x2 P0;
+      ModelParams true_params;   // Параметры для генерации истинной траектории и шумов
+      ModelParams filter_params; // Параметры, используемые внутри EKF (Q, R, dt, g, L, k)
+      SensorMode sensor_mode = SensorMode::OneSensorAngle;
+      double r_omega = 0.04;     // Дисперсия шума 2-го датчика (угловая скорость), если включён
+      int num_steps = 200;
+      int monte_carlo_runs = 1000;
+      unsigned int base_seed = 42u;
    };
 
-   // Сводные метрики точности ARMSE для одного режима.
-   struct ModeSummary
+   struct StepMetrics
    {
-      std::string mode_name;
-      std::string description;
-      double theta0_deg = 0.0;
-
-      double armse_theta_kf = 0.0;
-      double armse_theta_ekf = 0.0;
-      double diff_theta = 0.0;
-      double gain_theta_pct = 0.0;
-
-      double armse_omega_kf = 0.0;
-      double armse_omega_ekf = 0.0;
-      double diff_omega = 0.0;
-      double gain_omega_pct = 0.0;
-
-      double armse_total_kf = 0.0;
-      double armse_total_ekf = 0.0;
-      double gain_total_pct = 0.0;
+      double time = 0.0;
+      double rmse_theta = 0.0;
+      double rmse_omega = 0.0;
+      double sigma_theta = 0.0; // Среднее sqrt(P_00) по прогонам
+      double sigma_omega = 0.0; // Среднее sqrt(P_11) по прогонам
    };
 
-   // Возвращает три штатных режима эксперимента из контракта: small (10°), medium (60°), large (150°).
-   std::vector<ExperimentMode> defaultExperimentModes();
+   struct SampleTrajectoryPoint
+   {
+      double time = 0.0;
+      double theta_true = 0.0;
+      double omega_true = 0.0;
+      double z_theta = 0.0;
+      double z_omega = 0.0; // 0.0 в режиме одного датчика
+      double theta_ekf = 0.0;
+      double omega_ekf = 0.0;
+   };
 
-   // Выполняет N прогонов Монте-Карло для заданного режима, сохраняет trajectory_<mode>.csv и rmse_<mode>.csv.
-   ModeSummary runModeExperiment(
-      const PendulumModel &model,
-      const ExperimentMode &mode,
-      const ExperimentConfig &config = ExperimentConfig{ });
+   struct EkfExperimentResult
+   {
+      std::string name;
+      SensorMode sensor_mode = SensorMode::OneSensorAngle;
+      double armse_theta = 0.0;
+      double armse_omega = 0.0;
+      std::vector<StepMetrics> step_metrics;
+      std::vector<SampleTrajectoryPoint> sample_trajectory; // Первый прогон для визуализации
+   };
 
-  // Запускает все штатные режимы и сохраняет сводную таблицу armse_table.csv.
-   std::vector<ModeSummary> runAllExperiments(
-      const PendulumModel &model,
-      const ExperimentConfig &config = ExperimentConfig{ });
-
-  // Записывает сводную таблицу ARMSE в CSV-файл по контракту.
-   void writeArmseTableCsv(
-      const std::vector<ModeSummary> &summaries,
-      const std::string &output_dir = "results");
-
-  // Выводит сводную таблицу ARMSE в консоль в UTF-8.
-   void printArmseTableConsole(const std::vector<ModeSummary> &summaries);
+   EkfExperimentResult runEkfMonteCarlo(const EkfExperimentConfig &cfg);
+   void saveEkfResultCsv(const EkfExperimentResult &res, const std::string &prefix_path);
 
 } // namespace kalman_project
