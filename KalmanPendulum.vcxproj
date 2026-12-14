@@ -22,14 +22,12 @@
     <ClInclude Include="include\ekf.hpp" />
     <ClInclude Include="include\experiment.hpp" />
     <ClInclude Include="include\filter_interface.hpp" />
-    <ClInclude Include="include\kalman_filter.hpp" />
     <ClInclude Include="include\matrix.hpp" />
     <ClInclude Include="include\pendulum_model.hpp" />
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="src\ekf.cpp" />
     <ClCompile Include="src\experiment.cpp" />
-    <ClCompile Include="src\kalman_filter.cpp" />
     <ClCompile Include="src\main.cpp" />
     <ClCompile Include="src\pendulum_model.cpp" />
   </ItemGroup>
